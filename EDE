@@ -1,0 +1,1846 @@
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+local Lighting = game:GetService("Lighting")
+local Workspace = game:GetService("Workspace")
+local GuiService = game:GetService("GuiService")
+local HttpService = game:GetService("HttpService")
+local CoreGui = game:GetService("CoreGui")
+
+local player = Players.LocalPlayer
+local LocalPlayer = player
+local mouse = player:GetMouse()
+local camera = Workspace.CurrentCamera
+local Camera = camera
+local guiinset = GuiService:GetGuiInset()
+
+-- 전역 상태 초기화
+_G.Features = _G.Features or {}
+_G.Features.QOL = _G.Features.QOL or {
+	MotionBlur          = false,
+	MotionBlurAmount    = 8,
+	MotionBlurAmplifier = 2,
+	SmoothGameplay      = false,
+	Shaders             = false,
+}
+_G.Features.WorldTextures = _G.Features.WorldTextures or {
+	Enabled  = false,
+	Selected = { all = true },
+	Color    = Color3.fromRGB(160, 160, 165),
+	Dark     = false,
+}
+_G.Features.SmoothTextures = _G.Features.SmoothTextures or {
+	Enabled = false,
+}
+_G.Features.TransparentTextures = _G.Features.TransparentTextures or {
+	Enabled      = false,
+	Transparency = 0.6,
+}
+_G.Features.Skybox = _G.Features.Skybox or {
+	Enabled         = false,
+	Preset          = "Night",
+	CustomId        = "",
+	CelestialBodies = true,
+	SunAngularSize  = 11,
+	MoonAngularSize = 11,
+}
+
+_G.Config = _G.Config or {
+	Box = {
+		MasterEnabled = false,
+		Enable = false,
+		OutlineColor = Color3.fromRGB(255, 255, 255),
+		OutlineColor2 = Color3.fromRGB(255, 255, 255),
+		FillColor = Color3.fromRGB(255, 255, 255),
+		Filled = { Enable = false, Transparency = 0.5 },
+		Healthbar = {
+			Enable = false,
+			Thickness = 4
+		},
+		HealthLerpColors = {
+			Color1 = Color3.fromRGB(255, 255, 255),
+			Color2 = Color3.fromRGB(255, 255, 255),
+			Color3 = Color3.fromRGB(255, 255, 255)
+		}
+	},
+	Filled = {
+		Enable = false,
+		Transparency = 0.7,
+		ColorStart = Color3.fromRGB(255, 255, 255),
+		ColorEnd = Color3.fromRGB(255, 255, 255),
+		Rotation = 0,
+		Animated = false,
+		Speed = 1,
+	},
+	Glow = {
+		Enable = false,
+		Transparency = 0.5,
+		ColorStart = Color3.fromRGB(255, 255, 255),
+		ColorEnd = Color3.fromRGB(255, 255, 255),
+		Rotation = 0,
+	},
+	TextESP = {
+		Names = false,
+		Distance = false,
+		Tools = false,
+		NameSize = 8,
+		DistanceSize = 8,
+		ToolsSize = 8,
+		NameColor = Color3.fromRGB(255, 255, 255),
+		NameColor2 = Color3.fromRGB(255, 255, 255),
+		DistanceColor = Color3.fromRGB(255, 255, 255),
+		DistanceColor2 = Color3.fromRGB(255, 255, 255),
+		ToolColor = Color3.fromRGB(255, 255, 255),
+		ToolColor2 = Color3.fromRGB(255, 255, 255)
+	},
+	Skeleton = {
+		Enable = false,
+		Color = Color3.fromRGB(255, 255, 255),
+		Color2 = Color3.fromRGB(255, 255, 255),
+		Thickness = 1
+	},
+	Tracers = {
+		Enable = false,
+		Color = Color3.fromRGB(255, 255, 255),
+		Color2 = Color3.fromRGB(255, 255, 255),
+		Thickness = 1,
+		FromBottom = true
+	},
+	Chams = {
+		Enable = false,
+		Color = Color3.fromRGB(255, 255, 255),
+		Color2 = Color3.fromRGB(255, 255, 255),
+		Transparency = 0
+	},
+	ESP = {
+		HighRefresh = true,
+		HealthLerpSpeed = 32,
+		TargetHz = 240,
+	}
+}
+_G.ESPObjects = _G.ESPObjects or {}
+
+getgenv().RoleESPConfig = getgenv().RoleESPConfig or {
+	Enabled = true,
+	Box     = true,
+	Chams   = true,
+}
+
+local function qolLightingOverrideActive(ls, key)
+	if not ls or not ls.Enabled then
+		return false
+	end
+	local overrides = ls.Overrides
+	return type(overrides) == "table" and overrides[key] == true
+end
+
+local crosshairSettings = {
+	Enabled = true,
+	TouchPointMove = true,
+	CrosshairRainbow = true,
+	CrosshairColor = Color3.new(1, 1, 1),
+	TextRainbow = true,
+	TextColor = Color3.new(1, 1, 1),
+}
+
+local equipSettings = {
+	Mode = "Off", -- "Off" | "Knife" | "Revolver"
+}
+
+-- Hitbox 상태 변수
+local hitboxEnabled = false
+local hitboxSize = 8
+local showBox = true
+local originalData = {}
+
+-- ============================================================
+-- COMBAT & MOVEMENT: NOCLIP / SPEED / INF JUMP
+-- ============================================================
+local moveState = {
+	NoclipEnabled       = false,
+	SpeedEnabled        = false,
+	WalkSpeed           = 28,
+	InfiniteJumpEnabled = false,
+}
+
+local noclipSavedCollide = {}
+local baseWalkSpeed = 16
+local lastJumpTime = 0
+local infJumpStateConn = nil
+
+local function restoreNoclipParts()
+	for part, oldCollide in pairs(noclipSavedCollide) do
+		if part and part.Parent and part:IsA("BasePart") then
+			pcall(function()
+				part.CanCollide = oldCollide
+			end)
+		end
+	end
+	table.clear(noclipSavedCollide)
+end
+
+local function setNoclipEnabled(state)
+	moveState.NoclipEnabled = state
+	if not state then
+		restoreNoclipParts()
+	end
+end
+
+local function applyWalkSpeed()
+	local char = player.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not hum then return end
+
+	if moveState.SpeedEnabled then
+		if hum.WalkSpeed ~= moveState.WalkSpeed then
+			hum.WalkSpeed = moveState.WalkSpeed
+		end
+	elseif hum.WalkSpeed ~= baseWalkSpeed then
+		hum.WalkSpeed = baseWalkSpeed
+	end
+end
+
+local function setSpeedEnabled(state)
+	moveState.SpeedEnabled = state
+	applyWalkSpeed()
+end
+
+local function triggerInfiniteJump()
+	if not moveState.InfiniteJumpEnabled then return end
+	local now = os.clock()
+	if now - lastJumpTime < 0.08 then return end
+	lastJumpTime = now
+
+	local char = player.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	if not hum or hum.Health <= 0 then return end
+
+	pcall(function()
+		hum:ChangeState(Enum.HumanoidStateType.Jumping)
+		hum.Jump = true
+		if hrp then
+			local jumpPower = hum.UseJumpPower and hum.JumpPower or 50
+			local vel = hrp.AssemblyLinearVelocity
+			if vel.Y < jumpPower * 0.7 then
+				hrp.AssemblyLinearVelocity = Vector3.new(vel.X, math.max(vel.Y, jumpPower), vel.Z)
+			end
+		end
+	end)
+end
+
+local function hookMovementCharacter(character)
+	local hum = character:WaitForChild("Humanoid", 10)
+	table.clear(noclipSavedCollide)
+
+	if infJumpStateConn then
+		infJumpStateConn:Disconnect()
+		infJumpStateConn = nil
+	end
+
+	if hum then
+		baseWalkSpeed = hum.WalkSpeed > 0 and hum.WalkSpeed or 16
+		if moveState.SpeedEnabled then
+			hum.WalkSpeed = moveState.WalkSpeed
+		end
+		infJumpStateConn = hum.StateChanged:Connect(function(_, newState)
+			if moveState.InfiniteJumpEnabled and newState == Enum.HumanoidStateType.Landed then
+				lastJumpTime = 0
+			end
+		end)
+	end
+end
+
+local charMoveConn = player.CharacterAdded:Connect(function(character)
+	task.spawn(hookMovementCharacter, character)
+end)
+
+if player.Character then
+	task.spawn(hookMovementCharacter, player.Character)
+end
+
+local infJumpConn = UserInputService.JumpRequest:Connect(function()
+	triggerInfiniteJump()
+end)
+
+local noclipConn = RunService.Stepped:Connect(function()
+	if not moveState.NoclipEnabled then return end
+	local char = player.Character
+	if not char then return end
+
+	for _, part in ipairs(char:GetDescendants()) do
+		if part:IsA("BasePart") then
+			if noclipSavedCollide[part] == nil then
+				noclipSavedCollide[part] = part.CanCollide
+			end
+			if part.CanCollide then
+				part.CanCollide = false
+			end
+		end
+	end
+end)
+
+local speedConn = RunService.RenderStepped:Connect(function()
+	applyWalkSpeed()
+end)
+
+-- ============================================================
+-- AUTO EQUIP (Knife / Revolver)
+-- ============================================================
+local KNIFE_CONFIG = {
+	NameKeywords = { "knife" },
+	CheckInterval = 0.25,
+	EquipCooldown = 0.4,
+	RemoteNames = { "RequestSlash", "RequestStab", "RequestThrow", "RequestFire" },
+}
+
+local REVOLVER_CONFIG = {
+	ToolName = "Revolver",
+	CheckInterval = 0.25,
+	EquipCooldown = 0.35,
+}
+
+local lastKnifeEquipTime = 0
+local lastRevolverEquipTime = 0
+local autoEquipRunning = true
+
+local function hasKnifeRemote(tool)
+	for _, name in ipairs(KNIFE_CONFIG.RemoteNames) do
+		if tool:FindFirstChild(name) then
+			return true
+		end
+	end
+	return false
+end
+
+local function isKnifeTool(instance)
+	if not instance:IsA("Tool") then return nil end
+	local lowerName = string.lower(instance.Name)
+	for _, keyword in ipairs(KNIFE_CONFIG.NameKeywords) do
+		if string.find(lowerName, keyword, 1, true) then
+			return instance
+		end
+	end
+	if hasKnifeRemote(instance) and not string.find(lowerName, "revolver", 1, true) then
+		return instance
+	end
+	return nil
+end
+
+local function isRevolverTool(instance)
+	if not instance:IsA("Tool") then return nil end
+	if instance.Name == REVOLVER_CONFIG.ToolName or instance:FindFirstChild("RequestFire") then
+		return instance
+	end
+	return nil
+end
+
+local function findToolInBackpack(backpack, matcher)
+	for _, item in ipairs(backpack:GetChildren()) do
+		local tool = matcher(item)
+		if tool then return tool end
+	end
+	return nil
+end
+
+local function getEquippedTool(character, matcher)
+	for _, item in ipairs(character:GetChildren()) do
+		local tool = matcher(item)
+		if tool then return tool end
+	end
+	return nil
+end
+
+local function tryEquipByMode()
+	local mode = equipSettings.Mode
+	if mode ~= "Knife" and mode ~= "Revolver" then return end
+
+	local character = player.Character
+	local backpack = player:FindFirstChildOfClass("Backpack")
+	if not character or not backpack then return end
+
+	local humanoid = character:FindFirstChildOfClass("Humanoid")
+	if not humanoid or humanoid.Health <= 0 then return end
+
+	local matcher = (mode == "Knife") and isKnifeTool or isRevolverTool
+	local cooldown = (mode == "Knife") and KNIFE_CONFIG.EquipCooldown or REVOLVER_CONFIG.EquipCooldown
+	local lastTime = (mode == "Knife") and lastKnifeEquipTime or lastRevolverEquipTime
+
+	if getEquippedTool(character, matcher) then return end
+
+	local targetTool = findToolInBackpack(backpack, matcher)
+	if not targetTool then return end
+
+	local now = os.clock()
+	if now - lastTime < cooldown then return end
+
+	if mode == "Knife" then
+		lastKnifeEquipTime = now
+	else
+		lastRevolverEquipTime = now
+	end
+
+	humanoid:EquipTool(targetTool)
+end
+
+local backpackChildConn = nil
+local function hookBackpack(backpack)
+	if backpackChildConn then backpackChildConn:Disconnect() end
+	backpackChildConn = backpack.ChildAdded:Connect(function(child)
+		if isKnifeTool(child) or isRevolverTool(child) then
+			task.defer(tryEquipByMode)
+		end
+	end)
+end
+
+local playerChildConn = player.ChildAdded:Connect(function(child)
+	if child:IsA("Backpack") then
+		hookBackpack(child)
+		task.defer(tryEquipByMode)
+	end
+end)
+
+local existingBackpack = player:FindFirstChildOfClass("Backpack")
+if existingBackpack then
+	hookBackpack(existingBackpack)
+end
+
+local equipCharConn = player.CharacterAdded:Connect(function(character)
+	character:WaitForChild("Humanoid", 5)
+	task.defer(tryEquipByMode)
+end)
+
+task.spawn(function()
+	while autoEquipRunning do
+		tryEquipByMode()
+		task.wait(math.min(KNIFE_CONFIG.CheckInterval, REVOLVER_CONFIG.CheckInterval))
+	end
+end)
+
+-- ============================================================
+-- HITBOX
+-- ============================================================
+local function restoreCharacter(character)
+	local saved = originalData[character]
+	local hrp = character and character:FindFirstChild("HumanoidRootPart")
+	if saved and hrp and hrp:IsA("BasePart") then
+		pcall(function()
+			hrp.Size = saved.Size
+			hrp.Transparency = saved.Transparency
+			hrp.Material = saved.Material
+			hrp.CanCollide = saved.CanCollide
+		end)
+	end
+	originalData[character] = nil
+end
+
+local function restoreAll()
+	for character in pairs(originalData) do
+		restoreCharacter(character)
+	end
+end
+
+local hitboxLoopConn = RunService.Heartbeat:Connect(function()
+	if not hitboxEnabled then return end
+
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr ~= LocalPlayer then
+			local char = plr.Character
+			local hrp = char and char:FindFirstChild("HumanoidRootPart")
+			local hum = char and char:FindFirstChildOfClass("Humanoid")
+
+			if hrp and hrp:IsA("BasePart") and hum and hum.Health > 0 then
+				if not originalData[char] then
+					originalData[char] = {
+						Size = hrp.Size,
+						Transparency = hrp.Transparency,
+						Material = hrp.Material,
+						CanCollide = hrp.CanCollide,
+					}
+				end
+
+				pcall(function()
+					hrp.Size = Vector3.new(hitboxSize, hitboxSize, hitboxSize)
+					hrp.CanCollide = false
+					if showBox then
+						hrp.Transparency = 0.7
+						hrp.Material = Enum.Material.Neon
+					else
+						hrp.Transparency = 1
+					end
+				end)
+			end
+		end
+	end
+end)
+
+local hitboxRemoveConns = {}
+for _, plr in ipairs(Players:GetPlayers()) do
+	if plr ~= LocalPlayer then
+		hitboxRemoveConns[plr] = plr.CharacterRemoving:Connect(restoreCharacter)
+	end
+end
+
+local hitboxPlayerAddedConn = Players.PlayerAdded:Connect(function(plr)
+	if plr ~= LocalPlayer then
+		hitboxRemoveConns[plr] = plr.CharacterRemoving:Connect(restoreCharacter)
+	end
+end)
+
+-- ============================================================
+-- MURDER & SHERIFF ROLE ESP (BackpackRoleESP 로직만)
+-- ============================================================
+local ROLE_ESP_NAME = "BackpackRoleESP"
+local roleEspCache = {}
+local roleConnections = {}
+
+local ROLE_RED = Color3.fromRGB(255, 50, 50)
+local ROLE_BLUE = Color3.fromRGB(50, 130, 255)
+local ROLE_GREEN = Color3.fromRGB(50, 255, 100)
+
+local KNIFE_KEYS = { "knife", "dagger", "blade" }
+local GUN_KEYS = { "revolver", "gun", "pistol", "sheriff" }
+
+local function getRoleUiParent()
+	if typeof(gethui) == "function" then
+		local ok, hui = pcall(gethui)
+		if ok and hui then return hui end
+	end
+	local ok, cg = pcall(function() return CoreGui end)
+	if ok and cg then return cg end
+	return LocalPlayer:WaitForChild("PlayerGui")
+end
+
+local function getRoleHighlightParent()
+	local parent = getRoleUiParent()
+	local folder = parent:FindFirstChild(ROLE_ESP_NAME .. "_Folder")
+	if not folder then
+		folder = Instance.new("Folder")
+		folder.Name = ROLE_ESP_NAME .. "_Folder"
+		folder.Parent = parent
+	end
+	return folder
+end
+
+local function roleMatchesKeyword(toolName, keywords)
+	local lower = string.lower(toolName)
+	for _, kw in ipairs(keywords) do
+		if string.find(lower, kw, 1, true) then
+			return true
+		end
+	end
+	return false
+end
+
+local function scanContainerForRole(container)
+	if not container then return nil end
+	for _, child in ipairs(container:GetChildren()) do
+		if child:IsA("Tool") then
+			if roleMatchesKeyword(child.Name, KNIFE_KEYS) then
+				return "KNIFE"
+			elseif roleMatchesKeyword(child.Name, GUN_KEYS) then
+				return "GUN"
+			end
+		end
+	end
+	return nil
+end
+
+local function getRoleColor(plr)
+	local char = plr.Character
+	local charRole = scanContainerForRole(char)
+	if charRole == "KNIFE" then return ROLE_RED end
+	if charRole == "GUN" then return ROLE_BLUE end
+
+	local bp = plr:FindFirstChildOfClass("Backpack")
+	local bpRole = scanContainerForRole(bp)
+	if bpRole == "KNIFE" then return ROLE_RED end
+	if bpRole == "GUN" then return ROLE_BLUE end
+
+	return ROLE_GREEN
+end
+
+local function ensureRoleEntry(plr, char, color, chamsEnabled)
+	local entry = roleEspCache[plr]
+	if not entry then
+		entry = {}
+		roleEspCache[plr] = entry
+	end
+
+	local hl = entry.highlight
+	if not hl or not hl.Parent then
+		if hl then pcall(function() hl:Destroy() end) end
+		hl = Instance.new("Highlight")
+		hl.Name = ROLE_ESP_NAME
+		hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+		hl.FillTransparency = 0.65
+		hl.OutlineTransparency = 0
+		hl.Parent = getRoleHighlightParent()
+		entry.highlight = hl
+	end
+	if hl.Adornee ~= char then hl.Adornee = char end
+	hl.Enabled = chamsEnabled
+	hl.FillColor = color
+	hl.OutlineColor = color
+
+	if not entry.box then
+		local sq = Drawing.new("Square")
+		sq.Thickness = 2
+		sq.Filled = false
+		sq.Visible = false
+		entry.box = sq
+	end
+	entry.box.Color = color
+	return entry
+end
+
+local function hideRoleEntry(plr)
+	local entry = roleEspCache[plr]
+	if not entry then return end
+	if entry.highlight then entry.highlight.Enabled = false end
+	if entry.box then entry.box.Visible = false end
+end
+
+local function removeRoleESP(plr)
+	local entry = roleEspCache[plr]
+	if entry then
+		if entry.highlight then pcall(function() entry.highlight:Destroy() end) end
+		if entry.box then pcall(function() entry.box:Remove() end) end
+		roleEspCache[plr] = nil
+	end
+	if roleConnections[plr] then
+		for _, conn in ipairs(roleConnections[plr]) do
+			pcall(function() conn:Disconnect() end)
+		end
+		roleConnections[plr] = nil
+	end
+end
+
+local function updateRolePlayerVisuals(plr, cam)
+	if plr == LocalPlayer then return end
+	local cfg = getgenv().RoleESPConfig
+	if not cfg or not cfg.Enabled then
+		hideRoleEntry(plr)
+		return
+	end
+
+	local char = plr.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not char or not hum or hum.Health <= 0 then
+		hideRoleEntry(plr)
+		return
+	end
+
+	local color = getRoleColor(plr)
+	local entry = ensureRoleEntry(plr, char, color, cfg.Chams ~= false)
+
+	cam = cam or Workspace.CurrentCamera
+	if not cam then
+		entry.box.Visible = false
+		return
+	end
+
+	local hrp = char:FindFirstChild("HumanoidRootPart")
+	local head = char:FindFirstChild("Head")
+	if not hrp then
+		entry.box.Visible = false
+		return
+	end
+
+	local topPos = (head and head.Position + Vector3.new(0, 1.0, 0)) or (hrp.Position + Vector3.new(0, 3, 0))
+	local botPos = hrp.Position - Vector3.new(0, 3.2, 0)
+
+	local top2D, topVis = cam:WorldToViewportPoint(topPos)
+	local bot2D, botVis = cam:WorldToViewportPoint(botPos)
+	if not (topVis or botVis) or top2D.Z <= 0 then
+		entry.box.Visible = false
+		return
+	end
+
+	local h = math.max(math.abs(bot2D.Y - top2D.Y), 10)
+	local w = h * 0.6
+	local topY = math.min(top2D.Y, bot2D.Y)
+
+	if cfg.Box ~= false then
+		entry.box.Position = Vector2.new(top2D.X - w * 0.5, topY)
+		entry.box.Size = Vector2.new(w, h)
+		entry.box.Visible = true
+	else
+		entry.box.Visible = false
+	end
+end
+
+local function hookRolePlayer(plr)
+	if plr == LocalPlayer then return end
+	removeRoleESP(plr)
+	roleConnections[plr] = {}
+
+	local function bindContainer(container)
+		if not container then return end
+		table.insert(roleConnections[plr], container.ChildAdded:Connect(function()
+			updateRolePlayerVisuals(plr, Workspace.CurrentCamera)
+		end))
+		table.insert(roleConnections[plr], container.ChildRemoved:Connect(function()
+			updateRolePlayerVisuals(plr, Workspace.CurrentCamera)
+		end))
+	end
+
+	local function onCharacter(char)
+		bindContainer(char)
+		updateRolePlayerVisuals(plr, Workspace.CurrentCamera)
+	end
+
+	if plr.Character then onCharacter(plr.Character) end
+	table.insert(roleConnections[plr], plr.CharacterAdded:Connect(onCharacter))
+
+	local bp = plr:FindFirstChildOfClass("Backpack")
+	if bp then bindContainer(bp) end
+	table.insert(roleConnections[plr], plr.ChildAdded:Connect(function(child)
+		if child:IsA("Backpack") then
+			bindContainer(child)
+			updateRolePlayerVisuals(plr, Workspace.CurrentCamera)
+		end
+	end))
+end
+
+for _, plr in ipairs(Players:GetPlayers()) do hookRolePlayer(plr) end
+local rolePlayerAddedConn = Players.PlayerAdded:Connect(hookRolePlayer)
+local rolePlayerRemovingConn = Players.PlayerRemoving:Connect(removeRoleESP)
+
+local roleRenderConn = RunService.RenderStepped:Connect(function()
+	local cam = Workspace.CurrentCamera
+	for _, plr in ipairs(Players:GetPlayers()) do
+		updateRolePlayerVisuals(plr, cam)
+	end
+end)
+
+-- ============================================================
+-- ESP
+-- ============================================================
+local worldToEspScreen = getgenv().WorldToScreenEsp or getgenv().WorldToScreen
+local espScreenAnchor = getgenv().ScreenAnchor
+
+if not worldToEspScreen then
+	worldToEspScreen = function(worldPos, cam)
+		local c = cam or Workspace.CurrentCamera
+		if not c then return Vector2.zero, false end
+		local screenPos, onScreen = c:WorldToViewportPoint(worldPos)
+		return Vector2.new(screenPos.X, screenPos.Y), onScreen and screenPos.Z > 0
+	end
+end
+
+if not espScreenAnchor then
+	espScreenAnchor = function(xScale, yScale)
+		local c = Workspace.CurrentCamera
+		local vp = c and c.ViewportSize or Vector2.new(1280, 720)
+		return Vector2.new(vp.X * xScale, vp.Y * yScale)
+	end
+end
+
+local function getEspPlayerWeapon(plr)
+	local char = plr and plr.Character
+	if char then
+		for _, item in ipairs(char:GetChildren()) do
+			if item:IsA("Tool") then return item.Name end
+		end
+	end
+	return "None"
+end
+
+local ConfigBox = _G.Config.Box
+local ESPObjects = _G.ESPObjects
+
+local espgui = Instance.new("ScreenGui")
+espgui.Name = "ESP"
+espgui.DisplayOrder = 9e9
+espgui.ResetOnSpawn = false
+espgui.IgnoreGuiInset = true
+espgui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+pcall(function() espgui.Parent = CoreGui end)
+if not espgui.Parent then espgui.Parent = player:WaitForChild("PlayerGui") end
+
+local function createEspSubGui(name)
+	local g = Instance.new("ScreenGui")
+	g.Name = name
+	g.DisplayOrder = 9e9
+	g.ResetOnSpawn = false
+	g.IgnoreGuiInset = true
+	g.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+	pcall(function() g.Parent = CoreGui end)
+	if not g.Parent then g.Parent = player:WaitForChild("PlayerGui") end
+	return g
+end
+
+local r15bones = {
+	{"UpperTorso", "Head"}, {"UpperTorso", "LowerTorso"},
+	{"UpperTorso", "LeftUpperArm"}, {"LeftUpperArm", "LeftLowerArm"}, {"LeftLowerArm", "LeftHand"},
+	{"UpperTorso", "RightUpperArm"}, {"RightUpperArm", "RightLowerArm"}, {"RightLowerArm", "RightHand"},
+	{"LowerTorso", "LeftUpperLeg"}, {"LeftUpperLeg", "LeftLowerLeg"}, {"LeftLowerLeg", "LeftFoot"},
+	{"LowerTorso", "RightUpperLeg"}, {"RightUpperLeg", "RightLowerLeg"}, {"RightLowerLeg", "RightFoot"}
+}
+
+local r6bones = {
+	{"Torso", "Head"}, {"Torso", "Left Arm"}, {"Torso", "Right Arm"}, {"Torso", "Left Leg"}, {"Torso", "Right Leg"}
+}
+
+local fonts = {}
+local fontok = pcall(function()
+	local fontid = "esp_font.ttf"
+	if not isfile(fontid) then
+		writefile(fontid, game:HttpGet("https://github.com/i77lhm/storage/raw/refs/heads/main/fonts/smallest_pixel-7.ttf"))
+	end
+	if isfile("esp_font.font") then delfile("esp_font.font") end
+	local fontdata = {
+		name = "ESPFont",
+		faces = {{ name = "Regular", weight = 400, style = "normal", assetId = getcustomasset(fontid) }}
+	}
+	writefile("esp_font.font", HttpService:JSONEncode(fontdata))
+	fonts.main = Font.new(getcustomasset("esp_font.font"))
+end)
+if not fontok then fonts.main = Font.fromEnum(Enum.Font.Code) end
+
+local tickval = 0
+
+local function lerpcolor(a, b, t)
+	return Color3.new(a.R + (b.R - a.R) * t, a.G + (b.G - a.G) * t, a.B + (b.B - a.B) * t)
+end
+
+local function ensureTextGradient(label, color1, color2)
+	if not label then return end
+	local grad = label:FindFirstChild("EspTextGradient")
+	if not grad then
+		grad = Instance.new("UIGradient")
+		grad.Name = "EspTextGradient"
+		grad.Rotation = 0
+		grad.Parent = label
+	end
+	grad.Color = ColorSequence.new({ ColorSequenceKeypoint.new(0, color1), ColorSequenceKeypoint.new(1, color2) })
+	label.TextColor3 = Color3.fromRGB(255, 255, 255)
+end
+
+local function hpcolor(pct)
+	local hc = ConfigBox.HealthLerpColors or {
+		Color1 = Color3.fromRGB(0, 255, 0), Color2 = Color3.fromRGB(255, 255, 0), Color3 = Color3.fromRGB(255, 0, 0)
+	}
+	if pct > 0.5 then return lerpcolor(hc.Color2, hc.Color1, (pct - 0.5) * 2) end
+	return lerpcolor(hc.Color3, hc.Color2, pct * 2)
+end
+
+local function checkteammate(plr)
+	if not plr or plr == LocalPlayer then return true end
+	local myTeam, theirTeam = LocalPlayer:GetAttribute("TeamID"), plr:GetAttribute("TeamID")
+	if myTeam ~= nil and theirTeam ~= nil then return myTeam == theirTeam end
+	return LocalPlayer.Team and plr.Team and LocalPlayer.Team == plr.Team
+end
+
+local function findBonePart(char, name)
+	local part = char:FindFirstChild(name)
+	if part and part:IsA("BasePart") then return part end
+	local aliases = {
+		["Left Arm"] = {"LeftArm", "LeftUpperArm"}, ["Right Arm"] = {"RightArm", "RightUpperArm"},
+		["Left Leg"] = {"LeftLeg", "LeftUpperLeg"}, ["Right Leg"] = {"RightLeg", "RightUpperLeg"},
+		["Torso"] = {"UpperTorso", "LowerTorso"},
+	}
+	for _, alt in ipairs(aliases[name] or {}) do
+		part = char:FindFirstChild(alt)
+		if part and part:IsA("BasePart") then return part end
+	end
+	return nil
+end
+
+local function espknock(plr)
+	local char = plr.Character
+	local bodyEffects = char and char:FindFirstChild("BodyEffects")
+	if bodyEffects then
+		local ko = bodyEffects:FindFirstChild("K.O") or bodyEffects:FindFirstChild("KO")
+		return ko and ko.Value
+	end
+	return false
+end
+
+local function dist2(plr)
+	local char, myChar = plr.Character, LocalPlayer.Character
+	if char and myChar then
+		local root, myRoot = char:FindFirstChild("HumanoidRootPart"), myChar:FindFirstChild("HumanoidRootPart")
+		if root and myRoot then return (root.Position - myRoot.Position).Magnitude end
+	end
+	return math.huge
+end
+
+local function makelabel(parent)
+	local label = Instance.new("TextLabel")
+	label.Parent = parent
+	label.Size = UDim2.new(0, 200, 0, 20)
+	label.BackgroundTransparency = 1
+	label.TextColor3 = Color3.fromRGB(255, 255, 255)
+	label.TextStrokeTransparency = 0
+	label.TextScaled = false
+	label.TextSize = 6
+	label.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
+	label.FontFace = fonts.main
+	label.TextXAlignment = Enum.TextXAlignment.Left
+	label.TextYAlignment = Enum.TextYAlignment.Top
+	return label
+end
+
+local function CreateCham(char)
+	local highlight = Instance.new("Highlight")
+	highlight.Name = "ESPHighlight"
+	highlight.Adornee = char
+	highlight.FillColor = _G.Config.Chams.Color
+	highlight.OutlineColor = _G.Config.Chams.Color2 or _G.Config.Chams.Color
+	highlight.FillTransparency = _G.Config.Chams.Transparency
+	highlight.OutlineTransparency = math.clamp(_G.Config.Chams.Transparency, 0, 1)
+	highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+	highlight.Parent = char
+	return highlight
+end
+
+local function CreateBox(plr)
+	if ESPObjects[plr] then return end
+	local box = { box = { square = Drawing.new("Square"), inline = Drawing.new("Square"), outline = Drawing.new("Square") } }
+
+	box.filled = Instance.new("Frame")
+	box.filled.BackgroundColor3 = Color3.new(1, 1, 1)
+	box.filled.BackgroundTransparency = _G.Config.Filled.Transparency
+	box.filled.BorderSizePixel = 0
+	box.filled.Visible = false
+	box.filled.ZIndex = 2
+	box.filled.Parent = espgui
+
+	box.filled_gradient = Instance.new("UIGradient")
+	box.filled_gradient.Color = ColorSequence.new({ ColorSequenceKeypoint.new(0, _G.Config.Filled.ColorStart), ColorSequenceKeypoint.new(1, _G.Config.Filled.ColorEnd) })
+	box.filled_gradient.Parent = box.filled
+
+	box.glow = Instance.new("ImageLabel")
+	box.glow.Image = "rbxassetid://110204605000367"
+	box.glow.ScaleType = Enum.ScaleType.Slice
+	box.glow.SliceCenter = Rect.new(Vector2.new(21, 21), Vector2.new(79, 79))
+	box.glow.AutomaticSize = Enum.AutomaticSize.XY
+	box.glow.ImageTransparency = _G.Config.Glow.Transparency
+	box.glow.ResampleMode = Enum.ResamplerMode.Pixelated
+	box.glow.BackgroundTransparency = 1
+	box.glow.ZIndex = 1
+	box.glow.Visible = false
+	box.glow.Parent = espgui
+
+	box.glow_gradient = Instance.new("UIGradient")
+	box.glow_gradient.Rotation = _G.Config.Glow.Rotation
+	box.glow_gradient.Color = ColorSequence.new({ ColorSequenceKeypoint.new(0, _G.Config.Glow.ColorStart), ColorSequenceKeypoint.new(1, _G.Config.Glow.ColorEnd) })
+	box.glow_gradient.Parent = box.glow
+
+	local glowpadding = Instance.new("UIPadding")
+	glowpadding.PaddingTop, glowpadding.PaddingBottom = UDim.new(0, 21), UDim.new(0, 20)
+	glowpadding.PaddingLeft, glowpadding.PaddingRight = UDim.new(0, 21), UDim.new(0, 20)
+	glowpadding.Parent = box.glow
+
+	box.bars = { hp_bars = {}, hp_outline = Drawing.new("Square"), last_hp = 1 }
+	for i = 1, 50 do box.bars.hp_bars[i] = Drawing.new("Line") end
+
+	box.skeleton = { lines = {}, outlines = {} }
+	for i = 1, 15 do
+		local outline = Drawing.new("Line")
+		outline.Color, outline.Thickness, outline.Visible = Color3.new(0, 0, 0), 3, false
+		box.skeleton.outlines[i] = outline
+		local line = Drawing.new("Line")
+		line.Color, line.Thickness, line.Visible = Color3.new(1, 1, 1), 1, false
+		box.skeleton.lines[i] = line
+	end
+
+	box.text = {
+		studs = makelabel(createEspSubGui("ESP_Studs")),
+		tool  = makelabel(createEspSubGui("ESP_Tool")),
+		name  = makelabel(createEspSubGui("ESP_Name")),
+	}
+
+	box.Tracer = Drawing.new("Line")
+	box.Tracer.Visible = false
+	box.Tracer.Color = _G.Config.Tracers.Color or Color3.fromRGB(255, 255, 255)
+	box.Tracer.Thickness = _G.Config.Tracers.Thickness or 1
+
+	ESPObjects[plr] = box
+end
+
+local function RemoveBox(plr)
+	local box = ESPObjects[plr]
+	if not box then return end
+	if box.box then box.box.square:Remove() box.box.outline:Remove() box.box.inline:Remove() end
+	if box.filled then box.filled:Destroy() end
+	if box.glow then box.glow:Destroy() end
+	if box.text then
+		for _, lbl in pairs(box.text) do
+			if lbl and lbl.Parent then lbl.Parent:Destroy() end
+		end
+	end
+	if box.bars then
+		box.bars.hp_outline:Remove()
+		for _, line in pairs(box.bars.hp_bars) do line:Remove() end
+	end
+	if box.skeleton then
+		for _, line in pairs(box.skeleton.lines) do line:Remove() end
+		for _, outline in pairs(box.skeleton.outlines) do outline:Remove() end
+	end
+	if box.Tracer then box.Tracer:Remove() end
+	if box.Cham then box.Cham:Destroy() end
+	ESPObjects[plr] = nil
+end
+
+local function hideesp(plr)
+	local box = ESPObjects[plr]
+	if not box then return end
+	if box.box then box.box.square.Visible, box.box.outline.Visible, box.box.inline.Visible = false, false, false end
+	if box.filled then box.filled.Visible = false end
+	if box.glow then box.glow.Visible = false end
+	if box.text then box.text.studs.Visible, box.text.tool.Visible, box.text.name.Visible = false, false, false end
+	if box.bars then
+		box.bars.hp_outline.Visible = false
+		for _, line in pairs(box.bars.hp_bars) do line.Visible = false end
+	end
+	if box.skeleton then
+		for _, line in pairs(box.skeleton.lines) do line.Visible = false end
+		for _, outline in pairs(box.skeleton.outlines) do outline.Visible = false end
+	end
+	if box.Tracer then box.Tracer.Visible = false end
+	if box.Cham then box.Cham.Enabled = false end
+end
+
+local function updatecham(box, char)
+	if not _G.Config.Chams.Enable then
+		if box.Cham then box.Cham.Enabled = false end
+		return
+	end
+	if not box.Cham or not box.Cham.Parent then box.Cham = CreateCham(char) end
+	box.Cham.Enabled = true
+	box.Cham.FillColor = _G.Config.Chams.Color
+	box.Cham.OutlineColor = _G.Config.Chams.Color2 or _G.Config.Chams.Color
+	box.Cham.FillTransparency = _G.Config.Chams.Transparency
+	box.Cham.OutlineTransparency = math.clamp(_G.Config.Chams.Transparency, 0, 1)
+end
+
+local function drawskeleton(box, char, hum)
+	if not _G.Config.Skeleton.Enable then
+		for _, line in pairs(box.skeleton.lines) do line.Visible = false end
+		for _, outline in pairs(box.skeleton.outlines) do outline.Visible = false end
+		return
+	end
+	local bones = (hum.RigType == Enum.HumanoidRigType.R15) and r15bones or r6bones
+	local skelColor = _G.Config.Skeleton.Color or Color3.fromRGB(255, 255, 255)
+	local skelColor2 = _G.Config.Skeleton.Color2 or skelColor
+	local skelThickness = _G.Config.Skeleton.Thickness or 1
+	for i = 1, 15 do
+		local boneset, line, outline = bones[i], box.skeleton.lines[i], box.skeleton.outlines[i]
+		local parta = boneset and findBonePart(char, boneset[1])
+		local partb = boneset and findBonePart(char, boneset[2])
+		if parta and partb then
+			local va, vaOk = worldToEspScreen(parta.Position)
+			local vb, vbOk = worldToEspScreen(partb.Position)
+			if vaOk and vbOk then
+				local midX = (va.X + vb.X) * 0.5
+				local lineColor = midX >= va.X and lerpcolor(skelColor, skelColor2, math.clamp((midX - va.X) / math.max(math.abs(vb.X - va.X), 1), 0, 1)) or skelColor
+				outline.Visible, outline.From, outline.To, outline.Thickness, outline.Color = true, va, vb, skelThickness + 2, Color3.new(0, 0, 0)
+				line.Visible, line.From, line.To, line.Color, line.Thickness = true, va, vb, lineColor, skelThickness
+			else
+				line.Visible, outline.Visible = false, false
+			end
+		else
+			line.Visible, outline.Visible = false, false
+		end
+	end
+end
+
+local function drawhealthbar(box, hum, size, position, dt)
+	if not (ConfigBox.Healthbar and ConfigBox.Healthbar.Enable) then
+		box.bars.hp_outline.Visible = false
+		for _, line in pairs(box.bars.hp_bars) do line.Visible = false end
+		return
+	end
+	local target = math.clamp(hum.Health / math.max(hum.MaxHealth, 1), 0, 1)
+	local last = box.bars.last_hp or target
+	local espCfg = _G.Config.ESP or {}
+	if espCfg.HighRefresh ~= false then
+		dt = dt or (1 / (espCfg.TargetHz or 240))
+		box.bars.last_hp = last + (target - last) * math.min(1, dt * (espCfg.HealthLerpSpeed or 32))
+	else
+		box.bars.last_hp = last + (target - last) * 0.05
+	end
+	local h = math.ceil(size.Y * box.bars.last_hp)
+	local hpx = position.X - 5
+	local hpystart = position.Y + (size.Y - h)
+	box.bars.hp_outline.Visible, box.bars.hp_outline.Position, box.bars.hp_outline.Size = true, Vector2.new(hpx - 1, position.Y - 1), Vector2.new(3, size.Y + 2)
+	box.bars.hp_outline.Color, box.bars.hp_outline.Filled = Color3.new(0, 0, 0), false
+	local segments = math.max(math.min(math.floor(h / 2), 50), 10)
+	for i = 1, 50 do
+		local line = box.bars.hp_bars[i]
+		if i <= segments then
+			local segmentheight = h / segments
+			local yoffset = (i - 1) * segmentheight
+			local pospct = 1 - ((yoffset + (size.Y - h)) / math.max(size.Y, 1))
+			line.Visible, line.From, line.To = true, Vector2.new(hpx, hpystart + yoffset), Vector2.new(hpx + 1, hpystart + yoffset)
+			line.Color, line.Thickness = hpcolor(pospct), math.max(segmentheight, 1)
+		else
+			line.Visible = false
+		end
+	end
+end
+
+local function drawbox(box, size, position)
+	if not (ConfigBox.MasterEnabled and ConfigBox.Enable) then
+		box.box.square.Visible, box.box.outline.Visible, box.box.inline.Visible = false, false, false
+		return
+	end
+	local w, h = math.max(math.floor(size.X), 4), math.max(math.floor(size.Y), 8)
+	size, position = Vector2.new(w, h), Vector2.new(math.floor(position.X), math.floor(position.Y))
+	box.box.square.Visible, box.box.square.Position, box.box.square.Size = true, position, size
+	box.box.square.Color = lerpcolor(ConfigBox.OutlineColor, ConfigBox.OutlineColor2 or ConfigBox.OutlineColor, (math.sin(tickval * 3) + 1) / 2)
+	box.box.square.Thickness, box.box.square.Filled = 1.5, false
+	box.box.outline.Visible, box.box.outline.Position, box.box.outline.Size = true, position - Vector2.new(1, 1), size + Vector2.new(2, 2)
+	box.box.outline.Color, box.box.outline.Thickness, box.box.outline.Filled = Color3.new(0, 0, 0), 1.5, false
+	box.box.inline.Visible, box.box.inline.Position, box.box.inline.Size = true, position + Vector2.new(1, 1), Vector2.new(math.max(w - 2, 2), math.max(h - 2, 4))
+	box.box.inline.Color, box.box.inline.Thickness, box.box.inline.Filled = Color3.new(0, 0, 0), 1.5, false
+end
+
+local function drawfill(box, size, position)
+	local cfg = _G.Config.Filled
+	if not cfg.Enable then box.filled.Visible = false return end
+	box.filled.Visible = true
+	box.filled.BackgroundTransparency = cfg.Transparency
+	box.filled.Position, box.filled.Size = UDim2.fromOffset(position.X, position.Y), UDim2.fromOffset(size.X, size.Y)
+	box.filled_gradient.Color = ColorSequence.new({ ColorSequenceKeypoint.new(0, cfg.ColorStart), ColorSequenceKeypoint.new(1, cfg.ColorEnd) })
+	box.filled_gradient.Rotation = cfg.Animated and ((math.sin(tickval * cfg.Speed) * 90) + cfg.Rotation) or cfg.Rotation
+end
+
+local function drawglow(box, size, position)
+	local cfg = _G.Config.Glow
+	if not cfg.Enable or not (ConfigBox.MasterEnabled and ConfigBox.Enable) then box.glow.Visible = false return end
+	box.glow.Visible, box.glow.ImageTransparency, box.glow.ImageColor3 = true, cfg.Transparency, cfg.ColorStart
+	box.glow.Position, box.glow.Size = UDim2.fromOffset(position.X - 21, position.Y - 21), UDim2.fromOffset(size.X + 42, size.Y + 42)
+	box.glow_gradient.Color = ColorSequence.new({ ColorSequenceKeypoint.new(0, cfg.ColorStart), ColorSequenceKeypoint.new(1, cfg.ColorEnd) })
+	box.glow_gradient.Rotation = 0
+end
+
+local function drawtext(plr, box, size, position, distance)
+	local basey = position.Y - guiinset.Y
+	local tcfg = _G.Config.TextESP
+	if tcfg and tcfg.Names then
+		box.text.name.Visible = true
+		box.text.name.Position = UDim2.new(0, position.X + (size.X / 2) - 100, 0, basey - 15)
+		box.text.name.Text, box.text.name.TextSize = plr.Name, tcfg.NameSize or 13
+		ensureTextGradient(box.text.name, tcfg.NameColor or Color3.fromRGB(255, 255, 255), tcfg.NameColor2 or tcfg.NameColor or Color3.fromRGB(255, 255, 255))
+		box.text.name.TextXAlignment = Enum.TextXAlignment.Center
+	else
+		box.text.name.Visible = false
+	end
+	if tcfg and tcfg.Tools then
+		box.text.tool.Visible = true
+		box.text.tool.Position = UDim2.new(0, position.X + size.X + 5, 0, basey)
+		box.text.tool.Text, box.text.tool.TextSize = getEspPlayerWeapon(plr), tcfg.ToolsSize or 11
+		ensureTextGradient(box.text.tool, tcfg.ToolColor or Color3.fromRGB(255, 255, 255), tcfg.ToolColor2 or tcfg.ToolColor or Color3.fromRGB(255, 255, 255))
+		box.text.tool.TextXAlignment = Enum.TextXAlignment.Left
+	else
+		box.text.tool.Visible = false
+	end
+	if tcfg and tcfg.Distance then
+		box.text.studs.Visible = true
+		box.text.studs.Position = UDim2.new(0, position.X + (size.X / 2) - 100, 0, basey + size.Y + 2)
+		box.text.studs.Text, box.text.studs.TextSize = string.format("%.0f studs", distance), tcfg.DistanceSize or 11
+		ensureTextGradient(box.text.studs, tcfg.DistanceColor or Color3.fromRGB(255, 255, 255), tcfg.DistanceColor2 or tcfg.DistanceColor or Color3.fromRGB(255, 255, 255))
+		box.text.studs.TextXAlignment = Enum.TextXAlignment.Center
+	else
+		box.text.studs.Visible = false
+	end
+end
+
+local function drawtracers(box, root)
+	local tcfg = _G.Config.Tracers
+	if not (tcfg and tcfg.Enable) then box.Tracer.Visible = false return end
+	local pos, vis = worldToEspScreen(root.Position)
+	if vis then
+		box.Tracer.Visible, box.Tracer.To = true, Vector2.new(pos.X, pos.Y)
+		box.Tracer.From = (tcfg.FromBottom == nil or tcfg.FromBottom) and espScreenAnchor(0.5, 1) or espScreenAnchor(0.5, 0.5)
+		box.Tracer.Color = lerpcolor(tcfg.Color or Color3.fromRGB(255, 255, 255), tcfg.Color2 or tcfg.Color or Color3.fromRGB(255, 255, 255), 0.5)
+		box.Tracer.Thickness = tcfg.Thickness or 1
+	else
+		box.Tracer.Visible = false
+	end
+end
+
+local function getHitboxBounds(char)
+	local cam = Workspace.CurrentCamera
+	if not cam or not char then return nil, nil end
+	local minX, minY, maxX, maxY, found = math.huge, math.huge, -math.huge, -math.huge, false
+	for _, part in ipairs(char:GetDescendants()) do
+		if part:IsA("BasePart") and part.Transparency < 1 and part.Size.Magnitude > 0 then
+			local cf, sz = part.CFrame, part.Size
+			local corners = {
+				cf * Vector3.new(-sz.X/2, -sz.Y/2, -sz.Z/2), cf * Vector3.new(sz.X/2, -sz.Y/2, -sz.Z/2),
+				cf * Vector3.new(-sz.X/2,  sz.Y/2, -sz.Z/2), cf * Vector3.new(sz.X/2,  sz.Y/2, -sz.Z/2),
+				cf * Vector3.new(-sz.X/2, -sz.Y/2,  sz.Z/2), cf * Vector3.new(sz.X/2, -sz.Y/2,  sz.Z/2),
+				cf * Vector3.new(-sz.X/2,  sz.Y/2,  sz.Z/2), cf * Vector3.new(sz.X/2,  sz.Y/2,  sz.Z/2),
+			}
+			for _, corner in ipairs(corners) do
+				local sp, ok = worldToEspScreen(corner, cam)
+				if ok then
+					found = true
+					minX, minY = math.min(minX, sp.X), math.min(minY, sp.Y)
+					maxX, maxY = math.max(maxX, sp.X), math.max(maxY, sp.Y)
+				end
+			end
+		end
+	end
+	if not found then return nil, nil end
+	return Vector2.new(math.max(maxX - minX, 4), math.max(maxY - minY, 8)), Vector2.new(minX, minY)
+end
+
+local function updateesp(plr, dt)
+	local box = ESPObjects[plr]
+	if not plr or not box then return end
+	if not ConfigBox.MasterEnabled or plr == LocalPlayer or checkteammate(plr) or espknock(plr) then
+		hideesp(plr)
+		return
+	end
+	local char = plr.Character
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	local hum = char and char:FindFirstChildWhichIsA("Humanoid")
+	if not root or not hum then hideesp(plr) return end
+
+	local hrp2d, hrpOk = worldToEspScreen(root.Position)
+	if not hrpOk then hideesp(plr) return end
+
+	local boundsSize, boundsPosition = getHitboxBounds(char)
+	local size, position
+	if boundsSize and boundsPosition then
+		size = Vector2.new(math.max(math.floor(boundsSize.X), 4), math.max(math.floor(boundsSize.Y), 8))
+		position = Vector2.new(math.floor(boundsPosition.X), math.floor(boundsPosition.Y))
+	else
+		local head = char:FindFirstChild("Head")
+		local top2d, topOk = worldToEspScreen((head and head.Position + Vector3.new(0, 0.5, 0)) or (root.Position + Vector3.new(0, 3, 0)))
+		local bottom2d, bottomOk = worldToEspScreen(root.Position - Vector3.new(0, 3, 0))
+		if not topOk or not bottomOk then hideesp(plr) return end
+		local boxHeight = math.abs(bottom2d.Y - top2d.Y)
+		size = Vector2.new(math.max(math.floor(math.max(boxHeight * 0.55, 8)), 4), math.max(math.floor(math.max(boxHeight, 10)), 8))
+		position = Vector2.new(math.floor(hrp2d.X - size.X / 2), math.floor(math.min(top2d.Y, bottom2d.Y)))
+	end
+
+	drawfill(box, size, position)
+	drawbox(box, size, position)
+	drawglow(box, size, position)
+	drawskeleton(box, char, hum)
+	drawhealthbar(box, hum, size, position, dt)
+	drawtext(plr, box, size, position, dist2(plr))
+	drawtracers(box, root)
+	updatecham(box, char)
+end
+
+local ESP_RENDER_BIND = "ESPUpdate"
+local _espMasterWasOn = false
+local espFallbackConn = nil
+
+local function stepEspUpdate(dt)
+	dt = dt or (1 / (_G.Config.ESP and _G.Config.ESP.TargetHz or 240))
+	local cam = Workspace.CurrentCamera
+	if cam then Camera = cam end
+	tickval = os.clock()
+
+	if not ConfigBox.MasterEnabled then
+		if _espMasterWasOn then
+			_espMasterWasOn = false
+			for plr in pairs(ESPObjects) do hideesp(plr) end
+		end
+		return
+	end
+	_espMasterWasOn = true
+
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr ~= LocalPlayer then updateesp(plr, dt) end
+	end
+end
+
+local espBindOk = pcall(function()
+	RunService:UnbindFromRenderStep(ESP_RENDER_BIND)
+	RunService:BindToRenderStep(ESP_RENDER_BIND, Enum.RenderPriority.Camera.Value + 1, stepEspUpdate)
+end)
+if not espBindOk then
+	espFallbackConn = RunService.RenderStepped:Connect(stepEspUpdate)
+end
+
+for _, plr in ipairs(Players:GetPlayers()) do
+	if plr ~= LocalPlayer then CreateBox(plr) end
+end
+local espPlayerAddedConn = Players.PlayerAdded:Connect(function(plr)
+	if plr ~= LocalPlayer then CreateBox(plr) end
+end)
+local espPlayerRemovingConn = Players.PlayerRemoving:Connect(RemoveBox)
+
+-- ============================================================
+-- SHADERS + MOTION BLUR + SMOOTH GAMEPLAY
+-- ============================================================
+local origlight = {}
+local origtechnology = nil
+local shaderobjs = {}
+local shaderDescendantConn = nil
+
+local tweenIn  = TweenInfo.new(1.4, Enum.EasingStyle.Sine, Enum.EasingDirection.Out)
+local tweenOut = TweenInfo.new(0.9, Enum.EasingStyle.Sine, Enum.EasingDirection.In)
+
+local function savelightoriginals()
+	origlight = {
+		Ambient = Lighting.Ambient, OutdoorAmbient = Lighting.OutdoorAmbient, Brightness = Lighting.Brightness,
+		ClockTime = Lighting.ClockTime, FogEnd = Lighting.FogEnd, FogStart = Lighting.FogStart, FogColor = Lighting.FogColor,
+		ShadowSoftness = Lighting.ShadowSoftness, EnvironmentDiffuseScale = Lighting.EnvironmentDiffuseScale,
+		EnvironmentSpecularScale = Lighting.EnvironmentSpecularScale, ExposureCompensation = Lighting.ExposureCompensation,
+		ColorShift_Bottom = Lighting.ColorShift_Bottom, ColorShift_Top = Lighting.ColorShift_Top,
+	}
+	origtechnology = Lighting.Technology
+end
+
+function applyultramodaurashadersminecraft()
+	savelightoriginals()
+	pcall(function() Lighting.Technology = Enum.Technology.Future end)
+
+	local atmosphere = Lighting:FindFirstChildOfClass("Atmosphere")
+	if not atmosphere then
+		atmosphere = Instance.new("Atmosphere")
+		atmosphere.Parent = Lighting
+		table.insert(shaderobjs, atmosphere)
+	end
+	atmosphere.Density, atmosphere.Offset, atmosphere.Glare, atmosphere.Haze = 0.30, 0.07, 0.15, 0.78
+	atmosphere.Color, atmosphere.Decay = Color3.fromRGB(175, 195, 225), Color3.fromRGB(85, 125, 195)
+
+	local sky = Lighting:FindFirstChildOfClass("Sky")
+	if not sky then
+		sky = Instance.new("Sky")
+		sky.Parent = Lighting
+		table.insert(shaderobjs, sky)
+	end
+	sky.SunAngularSize, sky.MoonAngularSize = 7.8, 9
+
+	local sunRays = Instance.new("SunRaysEffect")
+	sunRays.Name, sunRays.Intensity, sunRays.Spread, sunRays.Parent = "QOL_SunRays", 0.075, 0.90, Lighting
+	table.insert(shaderobjs, sunRays)
+
+	local bloom = Instance.new("BloomEffect")
+	bloom.Name, bloom.Intensity, bloom.Size, bloom.Threshold, bloom.Parent = "QOL_Bloom", 0.14, 16, 1.85, Lighting
+	table.insert(shaderobjs, bloom)
+
+	local cc = Instance.new("ColorCorrectionEffect")
+	cc.Name, cc.Brightness, cc.Contrast, cc.Saturation, cc.TintColor, cc.Parent = "QOL_ColorCorrection", 0.015, 0.20, 0.22, Color3.fromRGB(255, 249, 238), Lighting
+	table.insert(shaderobjs, cc)
+
+	local dof = Instance.new("DepthOfFieldEffect")
+	dof.Name, dof.FarIntensity, dof.NearIntensity, dof.FocusDistance, dof.InFocusRadius, dof.Parent = "QOL_DOF", 0.045, 0.0, 80, 58, Lighting
+	table.insert(shaderobjs, dof)
+
+	local tweenProps, ls = {}, _G.LightingSettings
+	if not ls or not ls.Enabled then tweenProps.Brightness = 2.1 end
+	if not qolLightingOverrideActive(ls, "Ambient") then tweenProps.Ambient = Color3.fromRGB(20, 23, 35) end
+	if not qolLightingOverrideActive(ls, "OutdoorAmbient") then tweenProps.OutdoorAmbient = Color3.fromRGB(88, 108, 140) end
+	if not qolLightingOverrideActive(ls, "ShadowSoftness") then tweenProps.ShadowSoftness = 0.20 end
+	if not qolLightingOverrideActive(ls, "EnvironmentDiffuseScale") then tweenProps.EnvironmentDiffuseScale = 0.95 end
+	if not qolLightingOverrideActive(ls, "EnvironmentSpecularScale") then tweenProps.EnvironmentSpecularScale = 0.98 end
+	if not qolLightingOverrideActive(ls, "ColorShiftTop") then tweenProps.ColorShift_Top = Color3.fromRGB(12, 16, 32) end
+	if not qolLightingOverrideActive(ls, "ColorShiftBottom") then tweenProps.ColorShift_Bottom = Color3.fromRGB(6, 10, 25) end
+	tweenProps.ExposureCompensation = 0.18
+	TweenService:Create(Lighting, tweenIn, tweenProps):Play()
+
+	task.spawn(function()
+		for _, v in ipairs(Workspace:GetDescendants()) do
+			if v:IsA("BasePart") then pcall(function() v.CastShadow = true end) end
+		end
+	end)
+
+	if shaderDescendantConn then shaderDescendantConn:Disconnect() end
+	shaderDescendantConn = Workspace.DescendantAdded:Connect(function(v)
+		if _G.Features.QOL.Shaders and v:IsA("BasePart") then pcall(function() v.CastShadow = true end) end
+	end)
+end
+
+function removeshaders()
+	if shaderDescendantConn then shaderDescendantConn:Disconnect() shaderDescendantConn = nil end
+	for _, obj in ipairs(shaderobjs) do
+		if obj and obj.Parent then obj:Destroy() end
+	end
+	shaderobjs = {}
+	pcall(function() if origtechnology then Lighting.Technology = origtechnology end end)
+
+	if next(origlight) then
+		local tweenProps, ls = {}, _G.LightingSettings
+		if not ls or not ls.Enabled then tweenProps.Brightness = origlight.Brightness end
+		if not qolLightingOverrideActive(ls, "Ambient") then tweenProps.Ambient = origlight.Ambient end
+		if not qolLightingOverrideActive(ls, "OutdoorAmbient") then tweenProps.OutdoorAmbient = origlight.OutdoorAmbient end
+		if not qolLightingOverrideActive(ls, "ShadowSoftness") then tweenProps.ShadowSoftness = origlight.ShadowSoftness end
+		if not qolLightingOverrideActive(ls, "EnvironmentDiffuseScale") then tweenProps.EnvironmentDiffuseScale = origlight.EnvironmentDiffuseScale end
+		if not qolLightingOverrideActive(ls, "EnvironmentSpecularScale") then tweenProps.EnvironmentSpecularScale = origlight.EnvironmentSpecularScale end
+		if not qolLightingOverrideActive(ls, "ColorShiftTop") then tweenProps.ColorShift_Top = origlight.ColorShift_Top end
+		if not qolLightingOverrideActive(ls, "ColorShiftBottom") then tweenProps.ColorShift_Bottom = origlight.ColorShift_Bottom end
+		tweenProps.ExposureCompensation = origlight.ExposureCompensation
+		TweenService:Create(Lighting, tweenOut, tweenProps):Play()
+		origlight = {}
+	end
+end
+
+camera = Workspace.CurrentCamera
+local lastVector = camera.CFrame.LookVector
+local motionBlur = Instance.new("BlurEffect", camera)
+motionBlur.Name, motionBlur.Size = "QOL_MotionBlur", 0
+
+local camChangeConn = Workspace.Changed:Connect(function(property)
+	if property == "CurrentCamera" then
+		camera = Workspace.CurrentCamera
+		if motionBlur and motionBlur.Parent then
+			motionBlur.Parent = camera
+		else
+			motionBlur = Instance.new("BlurEffect", camera)
+			motionBlur.Name, motionBlur.Size = "QOL_MotionBlur", 0
+		end
+		lastVector = camera.CFrame.LookVector
+	end
+end)
+
+local blurConn = RunService.Heartbeat:Connect(function()
+	camera = camera or Workspace.CurrentCamera
+	if not camera then return end
+	if not motionBlur or motionBlur.Parent == nil then
+		motionBlur = Instance.new("BlurEffect", camera)
+		motionBlur.Name, motionBlur.Size = "QOL_MotionBlur", 0
+	end
+	if _G.Features.QOL.MotionBlur then
+		local magnitude = (camera.CFrame.LookVector - lastVector).Magnitude
+		motionBlur.Size = math.abs(magnitude) * _G.Features.QOL.MotionBlurAmount * _G.Features.QOL.MotionBlurAmplifier / 2
+	else
+		motionBlur.Size = 0
+	end
+	lastVector = camera.CFrame.LookVector
+end)
+
+local smoothPlayerRemovingConn
+task.spawn(function()
+	local FPS_HISTORY = 30
+	local fpsBuffer, fpsSum, fpsCursor = {}, 60 * FPS_HISTORY, 1
+	for i = 1, FPS_HISTORY do fpsBuffer[i] = 60 end
+	local lastTime = os.clock()
+
+	RunService:BindToRenderStep("QOL_SmoothGameplay", Enum.RenderPriority.Input.Value, function()
+		local now = os.clock()
+		local delta = now - lastTime
+		lastTime = now
+		local fps = (delta > 0) and (1 / delta) or 60
+		fpsSum = fpsSum - fpsBuffer[fpsCursor] + fps
+		fpsBuffer[fpsCursor] = fps
+		fpsCursor = (fpsCursor % FPS_HISTORY) + 1
+		local avgFps = fpsSum / FPS_HISTORY
+
+		if _G.Features.QOL.SmoothGameplay then
+			if avgFps < 45 then pcall(task.desynchronize) pcall(task.synchronize) end
+			pcall(function() UserInputService:GetKeysPressed() UserInputService:GetMouseDelta() end)
+		end
+	end)
+
+	smoothPlayerRemovingConn = Players.PlayerRemoving:Connect(function(p)
+		if p == LocalPlayer then
+			pcall(function() RunService:UnbindFromRenderStep("QOL_SmoothGameplay") end)
+			if _G.Features.QOL.Shaders then removeshaders() end
+		end
+	end)
+end)
+
+-- ============================================================
+-- SKYBOX
+-- ============================================================
+local SKYBOX_PRESETS = {
+	Default = { SkyboxBk = "rbxasset://textures/sky/gradSky.jpg", SkyboxDn = "rbxasset://textures/sky/gradSky.jpg", SkyboxFt = "rbxasset://textures/sky/gradSky.jpg", SkyboxLf = "rbxasset://textures/sky/gradSky.jpg", SkyboxRt = "rbxasset://textures/sky/gradSky.jpg", SkyboxUp = "rbxasset://textures/sky/gradSky.jpg" },
+	Night   = { SkyboxBk = "rbxassetid://12064107", SkyboxDn = "rbxassetid://12064152", SkyboxFt = "rbxassetid://12064121", SkyboxLf = "rbxassetid://12063984", SkyboxRt = "rbxassetid://12064115", SkyboxUp = "rbxassetid://12064131" },
+	Sunset  = { SkyboxBk = "rbxassetid://323493360", SkyboxDn = "rbxassetid://323493360", SkyboxFt = "rbxassetid://323493360", SkyboxLf = "rbxassetid://323493360", SkyboxRt = "rbxassetid://323493360", SkyboxUp = "rbxassetid://323493360" },
+	Galaxy  = { SkyboxBk = "rbxassetid://159454299", SkyboxDn = "rbxassetid://159454296", SkyboxFt = "rbxassetid://159454293", SkyboxLf = "rbxassetid://159454286", SkyboxRt = "rbxassetid://159454300", SkyboxUp = "rbxassetid://159454288" },
+}
+
+local customSky, origSkyBackup, skyKeepConn = nil, nil, nil
+
+local function normalizeAssetId(raw)
+	local str = tostring(raw or ""):gsub("^%s+", ""):gsub("%s+$", "")
+	if str == "" then return "" end
+	if str:match("^rbxassetid://") or str:match("^rbxasset://") or str:match("^http") then return str end
+	local digits = str:match("%d+")
+	return digits and ("rbxassetid://" .. digits) or str
+end
+
+local function backupOriginalSky()
+	if origSkyBackup then return end
+	local existing = Lighting:FindFirstChildOfClass("Sky")
+	if existing and existing ~= customSky then
+		origSkyBackup = { Parent = existing.Parent, Instance = existing }
+		existing.Parent = nil
+	end
+end
+
+local function restoreOriginalSky()
+	if skyKeepConn then skyKeepConn:Disconnect() skyKeepConn = nil end
+	if customSky then customSky:Destroy() customSky = nil end
+	if origSkyBackup and origSkyBackup.Instance then
+		pcall(function() origSkyBackup.Instance.Parent = Lighting end)
+		origSkyBackup = nil
+	end
+end
+
+local function applySkybox()
+	local skyCfg = _G.Features.Skybox
+	if not skyCfg.Enabled then restoreOriginalSky() return end
+	backupOriginalSky()
+	if not customSky or not customSky.Parent then
+		customSky = Instance.new("Sky")
+		customSky.Name, customSky.Parent = "QOL_CustomSkybox", Lighting
+	end
+	if skyCfg.Preset == "Custom" then
+		local id = normalizeAssetId(skyCfg.CustomId)
+		if id ~= "" then
+			customSky.SkyboxBk, customSky.SkyboxDn, customSky.SkyboxFt = id, id, id
+			customSky.SkyboxLf, customSky.SkyboxRt, customSky.SkyboxUp = id, id, id
+		end
+	else
+		local preset = SKYBOX_PRESETS[skyCfg.Preset] or SKYBOX_PRESETS.Night
+		customSky.SkyboxBk, customSky.SkyboxDn, customSky.SkyboxFt = preset.SkyboxBk, preset.SkyboxDn, preset.SkyboxFt
+		customSky.SkyboxLf, customSky.SkyboxRt, customSky.SkyboxUp = preset.SkyboxLf, preset.SkyboxRt, preset.SkyboxUp
+	end
+	customSky.CelestialBodiesShown = skyCfg.CelestialBodies ~= false
+	customSky.SunAngularSize = skyCfg.SunAngularSize or 11
+	customSky.MoonAngularSize = skyCfg.MoonAngularSize or 11
+	if not skyKeepConn then
+		skyKeepConn = Lighting.ChildAdded:Connect(function(child)
+			if _G.Features.Skybox.Enabled and child:IsA("Sky") and child ~= customSky then
+				task.defer(function() if _G.Features.Skybox.Enabled and child.Parent then child:Destroy() end end)
+			end
+		end)
+	end
+end
+
+-- ============================================================
+-- WEATHER
+-- ============================================================
+local weathercfgs = {
+	rain = { enabled = false, color = Color3.fromRGB(255,255,255), sizeScale = 1, rate = 100, speed_min = 60, speed_max = 60, size_min = 10, size_max = 10, transparency_min = 0.22, transparency_max = 1, spread = 0, brightness = 1, light_emission = 0.05, glowScale = 0, base_rate = 600, texture = "rbxassetid://1822883048", locked = true, orientation = Enum.ParticleOrientation.FacingCameraWorldUp, light_influence = 0.9, lifetime_min = 0.8, lifetime_max = 0.8 },
+	snow = { enabled = false, color = Color3.fromRGB(255,255,255), sizeScale = 1, rate = 100, amount = 100, speed_min = 30, speed_max = 30, size_min = 0.33, size_max = 0.40, transparency_min = 0.74, transparency_max = 1, spread = 0, brightness = 1, light_emission = 0.5, glowScale = 0, base_rate = 1000, texture = "http://www.roblox.com/asset/?id=99851851", locked = false, orientation = Enum.ParticleOrientation.FacingCamera, light_influence = 1, lifetime_min = 4, lifetime_max = 4 },
+	lightrain = { enabled = false, color = Color3.fromRGB(255,255,255), sizeScale = 1, rate = 100, speed_min = 30, speed_max = 50, size_min = 0.2, size_max = 0.2, transparency_min = 0, transparency_max = 0, spread = 0, brightness = 2, light_emission = 0.5, glowScale = 0, base_rate = 500, texture = "rbxasset://textures/particles/sparkles_main.dds", locked = true, orientation = Enum.ParticleOrientation.FacingCameraWorldUp, light_influence = 0.3, lifetime_min = 9, lifetime_max = 9 },
+	stars = { enabled = false, color = Color3.fromRGB(255,255,255), sizeScale = 1, rate = 100, amount = 100, speed_min = 30, speed_max = 30, size_min = 0.33, size_max = 0.40, transparency_min = 0.74, transparency_max = 1, spread = 0, brightness = 1, light_emission = 0.5, glowScale = 0, base_rate = 1000, texture = "http://www.roblox.com/asset/?id=6822501679", locked = false, orientation = Enum.ParticleOrientation.FacingCamera, light_influence = 1, lifetime_min = 4, lifetime_max = 4 },
+	hearts = { enabled = false, color = Color3.fromRGB(255,255,255), sizeScale = 1, rate = 100, amount = 100, speed_min = 30, speed_max = 30, size_min = 0.33, size_max = 0.40, transparency_min = 0.74, transparency_max = 1, spread = 0, brightness = 1, light_emission = 0.5, glowScale = 0, base_rate = 1000, texture = "http://www.roblox.com/asset/?id=36721240", locked = false, orientation = Enum.ParticleOrientation.FacingCamera, light_influence = 1, lifetime_min = 4, lifetime_max = 4 },
+}
+
+local weatherparts, weatherparticles, activeWeatherCount, heightoffset = {}, {}, 0, Vector3.new(0, 20, 0)
+
+local function applyparticle(p, wcfg)
+	p.EmissionDirection, p.LockedToPart, p.Orientation, p.Texture = Enum.NormalId.Bottom, wcfg.locked, wcfg.orientation, wcfg.texture
+	p.Speed = NumberRange.new(wcfg.speed_min, math.max(wcfg.speed_min, wcfg.speed_max))
+	p.Lifetime = NumberRange.new(wcfg.lifetime_min, math.max(wcfg.lifetime_min, wcfg.lifetime_max))
+	p.SpreadAngle, p.LightInfluence = Vector2.new(wcfg.spread, wcfg.spread), wcfg.light_influence
+	local glow = math.clamp(tonumber(wcfg.glowScale) or 0, 0, 5)
+	if glow > 0 then
+		local glowNorm = glow / 5
+		p.Brightness = wcfg.brightness * (1 + glow * 1.75)
+		p.LightEmission = math.clamp((wcfg.light_emission or 0) + glow * 0.2, 0, 1)
+		p.LightInfluence = math.clamp((wcfg.light_influence or 1) * (1 - glowNorm * 0.98), 0, 1)
+	else
+		p.Brightness, p.LightEmission = wcfg.brightness, wcfg.light_emission
+	end
+	p.Rate = wcfg.amount and math.clamp(wcfg.amount, 1, 1000) or (wcfg.base_rate * (wcfg.rate / 100))
+	p.Size = NumberSequence.new{ NumberSequenceKeypoint.new(0, wcfg.size_min * (wcfg.sizeScale or 1)), NumberSequenceKeypoint.new(1, wcfg.size_max * (wcfg.sizeScale or 1)) }
+	p.Transparency = NumberSequence.new{ NumberSequenceKeypoint.new(0, wcfg.transparency_max), NumberSequenceKeypoint.new(0.25, wcfg.transparency_min), NumberSequenceKeypoint.new(0.75, wcfg.transparency_min), NumberSequenceKeypoint.new(1, wcfg.transparency_max) }
+	p.Color = ColorSequence.new(wcfg.color)
+end
+
+local function buildWeather(key)
+	local wcfg = weathercfgs[key]
+	if weatherparts[key] then weatherparts[key]:Destroy() weatherparts[key], weatherparticles[key] = nil, nil activeWeatherCount -= 1 end
+	local part = Instance.new("Part")
+	part.Size, part.CanCollide, part.Massless, part.CastShadow, part.Transparency, part.Anchored, part.Name, part.Parent = Vector3.new(40, 1, 85), false, true, false, 1, true, "\0", Workspace
+	weatherparts[key] = part
+	local p = Instance.new("ParticleEmitter")
+	applyparticle(p, wcfg)
+	p.Parent = part
+	weatherparticles[key] = p
+	activeWeatherCount += 1
+end
+
+local function destroyWeather(key)
+	if weatherparts[key] then weatherparts[key]:Destroy() weatherparts[key], weatherparticles[key] = nil, nil activeWeatherCount -= 1 end
+end
+
+local weatherSimConn = RunService.PostSimulation:Connect(function()
+	if activeWeatherCount == 0 then return end
+	local cam = Workspace.CurrentCamera
+	if not cam then return end
+	local cf = CFrame.new(cam.CFrame.Position + heightoffset)
+	for _, part in next, weatherparts do part.CFrame = cf end
+end)
+
+-- ============================================================
+-- TEXTURES
+-- ============================================================
+do
+	local oldBlur = Lighting:FindFirstChild("TextureBlur")
+	if oldBlur then oldBlur:Destroy() end
+end
+
+local TARGET_TEXTURE_ASSET_ID = "7658055825"
+local targetTextureOrig, targetTextureConn = {}, nil
+
+local function getInstProperty(inst, prop)
+	local ok, value = pcall(function() return inst[prop] end)
+	return ok and value or nil
+end
+local function setInstProperty(inst, prop, value) pcall(function() inst[prop] = value end) end
+local function matchAssetValue(value) return value and tostring(value):find(TARGET_TEXTURE_ASSET_ID, 1, true) ~= nil end
+
+local function HasTargetTexture(inst)
+	if not inst then return false end
+	if inst:IsA("Texture") then
+		for _, prop in ipairs({"Texture", "ColorMap", "ColorMapContent"}) do
+			if matchAssetValue(getInstProperty(inst, prop)) then return true end
+		end
+	elseif inst:IsA("Decal") then
+		for _, prop in ipairs({"Texture", "TextureId", "TextureContent", "ColorMap", "ColorMapContent"}) do
+			if matchAssetValue(getInstProperty(inst, prop)) then return true end
+		end
+	elseif inst:IsA("SurfaceAppearance") then
+		for _, prop in ipairs({"ColorMap", "Albedo", "ColorMapContent", "NormalMap", "MetalnessMap", "RoughnessMap"}) do
+			if matchAssetValue(getInstProperty(inst, prop)) then return true end
+		end
+	end
+	return false
+end
+
+local function recordTargetTexture(inst)
+	if not inst or targetTextureOrig[inst] or not HasTargetTexture(inst) then return end
+	targetTextureOrig[inst] = {
+		Texture = getInstProperty(inst, "Texture"), TextureId = getInstProperty(inst, "TextureId"), TextureContent = getInstProperty(inst, "TextureContent"),
+		ColorMap = getInstProperty(inst, "ColorMap"), ColorMapContent = getInstProperty(inst, "ColorMapContent"), Albedo = getInstProperty(inst, "Albedo"),
+		NormalMap = getInstProperty(inst, "NormalMap"), MetalnessMap = getInstProperty(inst, "MetalnessMap"), RoughnessMap = getInstProperty(inst, "RoughnessMap"),
+		Transparency = getInstProperty(inst, "Transparency"),
+	}
+end
+
+local function degradeTexture(inst)
+	if not inst or not HasTargetTexture(inst) then return end
+	recordTargetTexture(inst)
+	if inst:IsA("Texture") or inst:IsA("Decal") then
+		setInstProperty(inst, "Transparency", 1)
+		for _, prop in ipairs({"Texture", "TextureId", "TextureContent", "ColorMap", "ColorMapContent"}) do
+			if matchAssetValue(getInstProperty(inst, prop)) then setInstProperty(inst, prop, "") end
+		end
+	elseif inst:IsA("SurfaceAppearance") then
+		for _, prop in ipairs({"ColorMap", "Albedo", "ColorMapContent", "NormalMap", "MetalnessMap", "RoughnessMap"}) do
+			if matchAssetValue(getInstProperty(inst, prop)) then setInstProperty(inst, prop, "") end
+		end
+	end
+end
+
+local function restoreAllTargetTextures()
+	for inst, orig in pairs(targetTextureOrig) do
+		if inst and inst.Parent then
+			for prop, val in pairs(orig) do
+				if val ~= nil then setInstProperty(inst, prop, val) end
+			end
+		end
+	end
+	table.clear(targetTextureOrig)
+end
+
+local function startTargetTextureFilter()
+	for _, inst in ipairs(game:GetDescendants()) do if HasTargetTexture(inst) then degradeTexture(inst) end end
+	if targetTextureConn then targetTextureConn:Disconnect() end
+	targetTextureConn = game.DescendantAdded:Connect(function(inst)
+		task.wait(0.1)
+		if HasTargetTexture(inst) then degradeTexture(inst) end
+		for _, child in ipairs(inst:GetDescendants()) do if HasTargetTexture(child) then degradeTexture(child) end end
+	end)
+end
+
+local function stopTargetTextureFilter()
+	if targetTextureConn then targetTextureConn:Disconnect() targetTextureConn = nil end
+	restoreAllTargetTextures()
+end
+
+local function updSmoothTextures()
+	if _G.Features.SmoothTextures.Enabled then startTargetTextureFilter() else stopTargetTextureFilter() end
+end
+
+local darkTexOrig, darkTexConn = {}, nil
+local function applyDarkTexturesToInst(inst)
+	if not inst or not inst:IsA("BasePart") or darkTexOrig[inst] ~= nil then return end
+	darkTexOrig[inst] = inst.Color
+	pcall(function() inst.Color = Color3.new(inst.Color.R * 0.45, inst.Color.G * 0.45, inst.Color.B * 0.45) end)
+end
+local function applyDarkTextures()
+	for _, inst in ipairs(Workspace:GetDescendants()) do applyDarkTexturesToInst(inst) end
+	if darkTexConn then darkTexConn:Disconnect() end
+	darkTexConn = Workspace.DescendantAdded:Connect(function(inst)
+		task.defer(function() if _G.Features.WorldTextures.Dark then applyDarkTexturesToInst(inst) end end)
+	end)
+end
+local function restoreDarkTextures()
+	if darkTexConn then darkTexConn:Disconnect() darkTexConn = nil end
+	for inst, oldColor in pairs(darkTexOrig) do if inst and inst.Parent then pcall(function() inst.Color = oldColor end) end end
+	table.clear(darkTexOrig)
+end
+local function updDarkTextures()
+	if _G.Features.WorldTextures.Dark then applyDarkTextures() else restoreDarkTextures() end
+end
+
+local transparentTexOrig, transparentConn = {}, nil
+local function isWorldPart(inst)
+	if not inst or not inst:IsA("BasePart") or inst.Transparency >= 0.95 then return false end
+	local mdl = inst:FindFirstAncestorWhichIsA("Model")
+	if mdl then
+		if Players:GetPlayerFromCharacter(mdl) or mdl:FindFirstChildOfClass("Humanoid") then return false end
+		if mdl.Name:find("Weapon") or mdl.Name:find("Projectile") or mdl.Name:find("Effect") then return false end
+	end
+	if inst.Parent and (inst.Parent.Name == "ViewModels" or inst.Parent.Name == "Effects") then return false end
+	return not inst:FindFirstAncestor("Camera")
+end
+local function applyTransparentToInst(inst)
+	if not isWorldPart(inst) or transparentTexOrig[inst] then return end
+	transparentTexOrig[inst] = inst.Transparency
+	pcall(function() inst.Transparency = math.clamp(_G.Features.TransparentTextures.Transparency, 0.05, 0.95) end)
+end
+local function applyTransparentTextures()
+	for _, inst in ipairs(Workspace:GetDescendants()) do applyTransparentToInst(inst) end
+	if transparentConn then transparentConn:Disconnect() end
+	transparentConn = Workspace.DescendantAdded:Connect(function(inst)
+		task.defer(function() if _G.Features.TransparentTextures.Enabled then applyTransparentToInst(inst) end end)
+	end)
+end
+local function restoreTransparentTextures()
+	if transparentConn then transparentConn:Disconnect() transparentConn = nil end
+	for inst, oldTrans in pairs(transparentTexOrig) do if inst and inst.Parent then pcall(function() inst.Transparency = oldTrans end) end end
+	table.clear(transparentTexOrig)
+end
+local function updTransparentTextures()
+	if _G.Features.TransparentTextures.Enabled then applyTransparentTextures() else restoreTransparentTextures() end
+end
+
+getgenv().UpdSmoothTextures = updSmoothTextures
+getgenv().UpdDarkTextures = updDarkTextures
+getgenv().UpdTransparentTextures = updTransparentTextures
+
+-- ============================================================
+-- CROSSHAIR + TOUCH POINT MOVE (기능 루프만 유지)
+-- ============================================================
+local lineThickness, baseRotationSpeed, pulseSpeed, minLength, maxLength = 3, 0.8, 2.5, -10, -30
+local time, rotationProgress, currentRotationSpeed, smoothedRotation = 0, 0, baseRotationSpeed, 5
+local touchOffset, maxTouchOffset, touchSensitivity, returnSpeed = Vector2.zero, Vector2.new(90, 45), 0.45, 7
+local activeCameraTouch, lastCameraLook = nil, nil
+
+local function getScreenCenter()
+	local cam = Workspace.CurrentCamera
+	if cam and cam.ViewportSize.X > 0 and cam.ViewportSize.Y > 0 then return cam.ViewportSize * 0.5 end
+	return Vector2.new(mouse.ViewSizeX * 0.5, mouse.ViewSizeY * 0.5)
+end
+
+local function getRainbowColor(t)
+	return Color3.new(math.sin(t * 0.6) * 0.5 + 0.5, math.sin(t * 0.6 + 2) * 0.5 + 0.5, math.sin(t * 0.6 + 4) * 0.5 + 0.5)
+end
+
+local function calculateRotationSpeed(progress)
+	if progress >= 0.6 then
+		local eased = ((progress - 0.6) / 0.35) ^ 2
+		return baseRotationSpeed * math.max(1 - eased * 0.7, 0.3)
+	end
+	return baseRotationSpeed
+end
+
+local touchStartConn = UserInputService.TouchStarted:Connect(function(input, gameProcessed)
+	if gameProcessed or not crosshairSettings.TouchPointMove then return end
+	if input.Position.X >= getScreenCenter().X * 0.75 and activeCameraTouch == nil then activeCameraTouch = input end
+end)
+
+local touchMoveConn = UserInputService.TouchMoved:Connect(function(input, gameProcessed)
+	if gameProcessed or not crosshairSettings.TouchPointMove or input ~= activeCameraTouch then return end
+	touchOffset = Vector2.new(
+		math.clamp(touchOffset.X + input.Delta.X * touchSensitivity, -maxTouchOffset.X, maxTouchOffset.X),
+		math.clamp(touchOffset.Y + input.Delta.Y * touchSensitivity, -maxTouchOffset.Y, maxTouchOffset.Y)
+	)
+end)
+
+local touchEndConn = UserInputService.TouchEnded:Connect(function(input)
+	if input == activeCameraTouch then activeCameraTouch = nil end
+end)
+
+local crosshairRenderConn = RunService.RenderStepped:Connect(function(deltaTime)
+	if not crosshairSettings.Enabled then return end
+	time += deltaTime
+	camera = Workspace.CurrentCamera
+	if crosshairSettings.TouchPointMove then
+		if camera then
+			local look = camera.CFrame.LookVector
+			if lastCameraLook then
+				local yawDelta, pitchDelta = look:Cross(lastCameraLook).Y, look.Y - lastCameraLook.Y
+				touchOffset = Vector2.new(
+					math.clamp(touchOffset.X + yawDelta * 320, -maxTouchOffset.X, maxTouchOffset.X),
+					math.clamp(touchOffset.Y + pitchDelta * 220, -maxTouchOffset.Y, maxTouchOffset.Y)
+				)
+			end
+			lastCameraLook = look
+		end
+		if activeCameraTouch == nil then
+			touchOffset = touchOffset:Lerp(Vector2.zero, math.clamp(deltaTime * returnSpeed, 0, 1))
+		end
+	else
+		touchOffset = Vector2.zero
+		lastCameraLook = camera and camera.CFrame.LookVector or nil
+	end
+
+	rotationProgress = (rotationProgress + currentRotationSpeed * deltaTime) % 1
+	currentRotationSpeed = calculateRotationSpeed(rotationProgress)
+	smoothedRotation = rotationProgress * 360
+	local _ = getRainbowColor(time)
+end)
+
+-- ============================================================
+-- CLEANUP
+-- ============================================================
+getgenv().CleanupHitboxUI = function()
+	autoEquipRunning = false
+	if roleRenderConn then roleRenderConn:Disconnect() roleRenderConn = nil end
+	if rolePlayerAddedConn then rolePlayerAddedConn:Disconnect() rolePlayerAddedConn = nil end
+	if rolePlayerRemovingConn then rolePlayerRemovingConn:Disconnect() rolePlayerRemovingConn = nil end
+	for plr in pairs(roleEspCache) do removeRoleESP(plr) end
+	local roleFolder = getRoleUiParent():FindFirstChild(ROLE_ESP_NAME .. "_Folder")
+	if roleFolder then pcall(function() roleFolder:Destroy() end) end
+
+	setNoclipEnabled(false)
+	setSpeedEnabled(false)
+	moveState.InfiniteJumpEnabled = false
+	if infJumpStateConn then infJumpStateConn:Disconnect() infJumpStateConn = nil end
+	if infJumpConn then infJumpConn:Disconnect() end
+	if charMoveConn then charMoveConn:Disconnect() end
+	if noclipConn then noclipConn:Disconnect() end
+	if speedConn then speedConn:Disconnect() end
+	if backpackChildConn then backpackChildConn:Disconnect() end
+	if playerChildConn then playerChildConn:Disconnect() end
+	if equipCharConn then equipCharConn:Disconnect() end
+	if hitboxPlayerAddedConn then hitboxPlayerAddedConn:Disconnect() end
+	for _, c in pairs(hitboxRemoveConns) do if c then c:Disconnect() end end
+	if espPlayerAddedConn then espPlayerAddedConn:Disconnect() end
+	if espPlayerRemovingConn then espPlayerRemovingConn:Disconnect() end
+	if camChangeConn then camChangeConn:Disconnect() end
+	if blurConn then blurConn:Disconnect() end
+	if smoothPlayerRemovingConn then smoothPlayerRemovingConn:Disconnect() end
+	if weatherSimConn then weatherSimConn:Disconnect() end
+	if touchStartConn then touchStartConn:Disconnect() end
+	if touchMoveConn then touchMoveConn:Disconnect() end
+	if touchEndConn then touchEndConn:Disconnect() end
+	if crosshairRenderConn then crosshairRenderConn:Disconnect() end
+
+	hitboxEnabled = false
+	ConfigBox.MasterEnabled = false
+	if hitboxLoopConn then hitboxLoopConn:Disconnect() end
+	pcall(function() RunService:UnbindFromRenderStep(ESP_RENDER_BIND) end)
+	if espFallbackConn then espFallbackConn:Disconnect() espFallbackConn = nil end
+	for plr in pairs(ESPObjects) do RemoveBox(plr) end
+	if espgui then espgui:Destroy() end
+	restoreAll()
+	removeshaders()
+	restoreOriginalSky()
+	for key in next, weathercfgs do destroyWeather(key) end
+	stopTargetTextureFilter()
+	restoreDarkTextures()
+	restoreTransparentTextures()
+end
